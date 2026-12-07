@@ -1,0 +1,59 @@
+name: Preview thumbs
+# Makes a small preview copy (under 14 KB) in post-images/thumbs/ for every post image that lacks one.
+# The Social Dashboard reads previews from there; full-size files come back cut off through its connector.
+# Added 2026-12-07 with Dan's OK.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'post-images/*.jpg'
+      - 'post-images/*.jpeg'
+      - 'post-images/*.png'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: preview-thumbs
+  cancel-in-progress: false
+jobs:
+  thumbs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet pillow
+      - name: Make missing thumbs
+        run: |
+          python - <<'PY'
+          import io, os, glob
+          from PIL import Image
+          os.makedirs("post-images/thumbs", exist_ok=True)
+          def small(path):
+              im = Image.open(path).convert("RGB")
+              for w in (360, 320, 280, 240, 220, 200, 180, 160):
+                  sc = min(1, w / im.width)
+                  r = im.resize((round(im.width * sc), round(im.height * sc)), Image.LANCZOS)
+                  for q in (60, 50, 42, 35):
+                      o = io.BytesIO(); r.save(o, "JPEG", quality=q, optimize=True)
+                      if o.tell() < 14000: return o.getvalue()
+              return None
+          n = 0
+          for p in sorted(glob.glob("post-images/*")):
+              if not p.lower().endswith((".jpg", ".jpeg", ".png")): continue
+              t = "post-images/thumbs/" + os.path.basename(p)
+              if os.path.exists(t): continue
+              b = small(p)
+              if b: open(t, "wb").write(b); n += 1
+          print("made", n, "thumbs")
+          PY
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add post-images/thumbs
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git commit -m "Preview thumbs (auto)"
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 6
+          done
+          exit 1
